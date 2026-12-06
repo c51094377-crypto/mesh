@@ -625,6 +625,12 @@ function separateLooseParts(targetMesh) {
   const useColorPreview = colorPreviewCheck.checked;
   const createdMeshes = [];
 
+  // スキニング情報（元のSkeletonインスタンスを必ず共有し、ボーン数を確認）
+  const isSkinned = Boolean(targetMesh.isSkinnedMesh && targetMesh.skeleton);
+  const sharedSkeleton = isSkinned ? targetMesh.skeleton : null;
+  const sharedBindMatrix = isSkinned ? targetMesh.bindMatrix.clone() : null;
+  const maxBoneIndex = isSkinned ? Math.max(0, sharedSkeleton.bones.length - 1) : 0;
+
   islands.forEach((islandTris, islandIdx) => {
     remap.fill(-1);
     const usedOldVerts = [];
@@ -652,18 +658,55 @@ function separateLooseParts(targetMesh) {
     for (const name of attrNames) {
       const oldAttr = geom.attributes[name];
       const itemSize = oldAttr.itemSize;
-      const ArrayType = oldAttr.array.constructor;
-      const newArray = new ArrayType(newVertCount * itemSize);
 
-      for (let nv = 0; nv < newVertCount; nv++) {
-        const ov = usedOldVerts[nv];
-        const srcOffset = ov * itemSize;
-        const dstOffset = nv * itemSize;
-        for (let s = 0; s < itemSize; s++) {
-          newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
+      if (name === 'skinIndex') {
+        // GLTFExporterが確実に整数ジョイント配列として扱えるようUint16Arrayでクランプ出力
+        const newArray = new Uint16Array(newVertCount * itemSize);
+        for (let nv = 0; nv < newVertCount; nv++) {
+          const ov = usedOldVerts[nv];
+          const srcOffset = ov * itemSize;
+          const dstOffset = nv * itemSize;
+          for (let s = 0; s < itemSize; s++) {
+            const rawIdx = Math.round(oldAttr.array[srcOffset + s]) || 0;
+            newArray[dstOffset + s] = Math.min(Math.max(rawIdx, 0), maxBoneIndex);
+          }
         }
+        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, false));
+      } else if (name === 'skinWeight') {
+        // ウェイト合計を1.0に正規化してFloat32Arrayで格納
+        const newArray = new Float32Array(newVertCount * itemSize);
+        for (let nv = 0; nv < newVertCount; nv++) {
+          const ov = usedOldVerts[nv];
+          const srcOffset = ov * itemSize;
+          const dstOffset = nv * itemSize;
+          let sum = 0;
+          for (let s = 0; s < itemSize; s++) {
+            const w = Math.max(0, Number(oldAttr.array[srcOffset + s]) || 0);
+            newArray[dstOffset + s] = w;
+            sum += w;
+          }
+          if (sum > 0) {
+            for (let s = 0; s < itemSize; s++) {
+              newArray[dstOffset + s] /= sum;
+            }
+          } else if (itemSize > 0) {
+            newArray[dstOffset] = 1.0;
+          }
+        }
+        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, false));
+      } else {
+        const ArrayType = oldAttr.array.constructor;
+        const newArray = new ArrayType(newVertCount * itemSize);
+        for (let nv = 0; nv < newVertCount; nv++) {
+          const ov = usedOldVerts[nv];
+          const srcOffset = ov * itemSize;
+          const dstOffset = nv * itemSize;
+          for (let s = 0; s < itemSize; s++) {
+            newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
+          }
+        }
+        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
       }
-      newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
     }
 
     if (newVertCount <= 65535) {
@@ -708,7 +751,7 @@ function separateLooseParts(targetMesh) {
     const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
     let newMesh;
 
-    if (targetMesh.isSkinnedMesh) {
+    if (isSkinned) {
       newMesh = new THREE.SkinnedMesh(newGeom, finalMat);
       newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
       newMesh.position.copy(targetMesh.position);
@@ -717,17 +760,10 @@ function separateLooseParts(targetMesh) {
       newMesh.castShadow = targetMesh.castShadow;
       newMesh.receiveShadow = targetMesh.receiveShadow;
       newMesh.frustumCulled = false;
+      newMesh.bindMode = targetMesh.bindMode;
+      // 重要: 元のSkeletonインスタンスをそのまま共有バインドする（複製しない）
+      newMesh.bind(sharedSkeleton, sharedBindMatrix);
       parent.add(newMesh);
-      newMesh.updateMatrixWorld(true);
-
-      if (targetMesh.skeleton) {
-        newMesh.bindMode = targetMesh.bindMode;
-        const clonedSkeleton = new THREE.Skeleton(
-          targetMesh.skeleton.bones,
-          targetMesh.skeleton.boneInverses.map((m) => m.clone())
-        );
-        newMesh.bind(clonedSkeleton, targetMesh.bindMatrix.clone());
-      }
     } else {
       newMesh = new THREE.Mesh(newGeom, finalMat);
       newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
@@ -745,6 +781,7 @@ function separateLooseParts(targetMesh) {
 
   parent.remove(targetMesh);
   geom.dispose();
+  loadedRoot.updateMatrixWorld(true);
 
   selectedMesh = null;
   refreshMeshList();
@@ -763,6 +800,7 @@ btnExport.addEventListener('click', () => {
     prevSelected.material = prevSelected.userData._prevMat;
   }
 
+  loadedRoot.updateMatrixWorld(true);
   const exporter = new GLTFExporter();
   const options = {
     binary: true,

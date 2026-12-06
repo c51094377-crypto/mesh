@@ -203,8 +203,9 @@
       <label for="weld-tol">頂点結合判定の許容誤差</label>
       <select id="weld-tol">
         <option value="1e-6">厳密 (0.000001)</option>
-        <option value="1e-5" selected>標準 / PMX推奨 (0.00001)</option>
-        <option value="1e-4">緩め (0.0001)</option>
+        <option value="1e-5">標準 (0.00001)</option>
+        <option value="1e-4" selected>緩め / PMXおすすめ (0.0001)</option>
+        <option value="1e-3">かなり緩め (0.001)</option>
       </select>
     </div>
 
@@ -241,7 +242,6 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 
-// --- Three.js 基本セットアップ ---
 const viewport = document.getElementById('viewport');
 const scene = new THREE.Scene();
 
@@ -258,7 +258,6 @@ viewport.appendChild(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
-// ライトとグリッド
 scene.add(new THREE.AmbientLight(0xffffff, 1.1));
 const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.8);
 dirLight1.position.set(5, 10, 7);
@@ -270,7 +269,6 @@ scene.add(dirLight2);
 const gridHelper = new THREE.GridHelper(10, 20, 0x3b4454, 0x222730);
 scene.add(gridHelper);
 
-// --- 状態管理 ---
 let loadedRoot = null;
 let loadedAnimations = [];
 let skeletonHelper = null;
@@ -284,7 +282,6 @@ let currentFileName = 'separated_model';
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 
-// UI要素
 const fileInput = document.getElementById('file-input');
 const btnLoad = document.getElementById('btn-load');
 const btnSeparate = document.getElementById('btn-separate');
@@ -299,7 +296,6 @@ function setStatus(msg) {
   statusBar.textContent = msg;
 }
 
-// --- ファイル読み込み ---
 btnLoad.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', (e) => {
   if (e.target.files[0]) loadGLBFile(e.target.files[0]);
@@ -369,7 +365,6 @@ function fitCameraToObject(obj) {
   controls.update();
 }
 
-// --- メッシュ一覧と選択管理 ---
 function refreshMeshList() {
   meshListData = [];
   if (!loadedRoot) return;
@@ -422,7 +417,6 @@ function refreshMeshList() {
 }
 
 function selectMesh(mesh) {
-  // 以前の選択ハイライトを解除
   if (selectedMesh && selectedMesh.userData._highlightMat) {
     selectedMesh.material = selectedMesh.userData._prevMat;
     delete selectedMesh.userData._highlightMat;
@@ -456,7 +450,6 @@ function createHighlightMaterial(baseMat) {
   return Array.isArray(baseMat) ? baseMat.map(cloneOne) : cloneOne(baseMat);
 }
 
-// 3Dビューポート上でのクリック選択
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !loadedRoot) return;
   const rect = renderer.domElement.getBoundingClientRect();
@@ -470,17 +463,15 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   }
 });
 
-// --- コア処理: 連結パーツ（アイランド）自動分離 ---
 btnSeparate.addEventListener('click', () => {
   if (!selectedMesh) return;
   setStatus('連結パーツを解析中...');
 
-  // UI更新を反映させるためわずかに遅延
   setTimeout(() => {
     try {
       const resultCount = separateLooseParts(selectedMesh);
       if (resultCount <= 1) {
-        setStatus('このメッシュは既に単一の連結パーツで構成されています（分割不要）。');
+        setStatus('このメッシュは既に単一の連結パーツで構成されています（許容誤差を変えてお試しください）。');
       } else {
         setStatus(`分割完了: ${resultCount} 個の連結パーツに分離しました！`);
       }
@@ -492,7 +483,6 @@ btnSeparate.addEventListener('click', () => {
 });
 
 function separateLooseParts(targetMesh) {
-  // ハイライト用マテリアルを一時解除して元のマテリアルを取得
   if (targetMesh.userData._highlightMat) {
     targetMesh.material = targetMesh.userData._prevMat;
     delete targetMesh.userData._highlightMat;
@@ -506,7 +496,6 @@ function separateLooseParts(targetMesh) {
 
   if (triCount === 0) return 0;
 
-  // 1. 空間座標ハッシュで同一点を統合（PMX変換などでUV境界やハードエッジで頂点が分裂している対策）
   const tolerance = parseFloat(weldTolSelect.value);
   const invTol = 1.0 / tolerance;
   const spatialMap = new Map();
@@ -526,7 +515,6 @@ function separateLooseParts(targetMesh) {
     canonicalVert[i] = cid;
   }
 
-  // 2. 各統合頂点から所属する三角形リストへの隣接グラフ構築
   const vertToTris = Array.from({ length: nextCanonicalId }, () => []);
   const triIndices = new Int32Array(triCount * 3);
 
@@ -543,7 +531,6 @@ function separateLooseParts(targetMesh) {
     vertToTris[canonicalVert[i2]].push(t);
   }
 
-  // 3. 幅優先探索 (BFS) による連結アイランド抽出
   const visitedTri = new Uint8Array(triCount);
   const islands = [];
   const queue = new Int32Array(triCount);
@@ -582,10 +569,8 @@ function separateLooseParts(targetMesh) {
     return 1;
   }
 
-  // ポリゴン数が多い順（胴体などの主要パーツが先頭になるように）にソート
   islands.sort((a, b) => b.length - a.length);
 
-  // マルチマテリアルグループ情報を三角形ごとにマッピング
   const triMaterialIndex = new Int32Array(triCount);
   if (geom.groups && geom.groups.length > 0) {
     for (const g of geom.groups) {
@@ -608,12 +593,10 @@ function separateLooseParts(targetMesh) {
   const useColorPreview = colorPreviewCheck.checked;
   const createdMeshes = [];
 
-  // 4. アイランドごとに新規BufferGeometryとMesh/SkinnedMeshを生成
   islands.forEach((islandTris, islandIdx) => {
     remap.fill(-1);
     const usedOldVerts = [];
 
-    // マテリアルインデックス順に三角形を並べてグループを再構築
     islandTris.sort((a, b) => triMaterialIndex[a] - triMaterialIndex[b]);
 
     const newIndices = new Uint32Array(islandTris.length * 3);
@@ -634,7 +617,6 @@ function separateLooseParts(targetMesh) {
     const newGeom = new THREE.BufferGeometry();
     const newVertCount = usedOldVerts.length;
 
-    // 全頂点属性（position, normal, uv, skinIndex, skinWeight, color等）をコピー
     for (const name of attrNames) {
       const oldAttr = geom.attributes[name];
       const itemSize = oldAttr.itemSize;
@@ -652,14 +634,12 @@ function separateLooseParts(targetMesh) {
       newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
     }
 
-    // 頂点数が65535以下ならUint16に最適化
     if (newVertCount <= 65535) {
       newGeom.setIndex(new THREE.BufferAttribute(new Uint16Array(newIndices), 1));
     } else {
       newGeom.setIndex(new THREE.BufferAttribute(newIndices, 1));
     }
 
-    // 使用しているマテリアルのみ抽出してグループ再設定
     const usedMatMap = new Map();
     const partMaterials = [];
     let groupStart = 0;
@@ -693,13 +673,13 @@ function separateLooseParts(targetMesh) {
     newGeom.computeBoundingBox();
     newGeom.computeBoundingSphere();
 
-    // SkinnedMeshか通常Meshかを維持して生成
-    const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
     let newMesh;
     if (targetMesh.isSkinnedMesh) {
       newMesh = new THREE.SkinnedMesh(newGeom, finalMat);
       newMesh.bindMode = targetMesh.bindMode;
-      newMesh.bind(targetMesh.skeleton, targetMesh.bindMatrix);
+      if (targetMesh.skeleton) {
+        newMesh.bind(targetMesh.skeleton, targetMesh.bindMatrix);
+      }
     } else {
       newMesh = new THREE.Mesh(newGeom, finalMat);
     }
@@ -715,7 +695,6 @@ function separateLooseParts(targetMesh) {
     createdMeshes.push(newMesh);
   });
 
-  // 元の結合メッシュを削除
   parent.remove(targetMesh);
   geom.dispose();
 
@@ -725,14 +704,12 @@ function separateLooseParts(targetMesh) {
     selectMesh(createdMeshes[0]);
   }
   return islands.length;
-}
+});
 
-// --- GLB 書き出し ---
 btnExport.addEventListener('click', () => {
   if (!loadedRoot) return;
   setStatus('GLBファイルを生成中...');
 
-  // 書き出し前に選択ハイライトを一時解除
   const prevSelected = selectedMesh;
   if (prevSelected && prevSelected.userData._highlightMat) {
     prevSelected.material = prevSelected.userData._prevMat;
@@ -747,7 +724,6 @@ btnExport.addEventListener('click', () => {
   exporter.parse(
     loadedRoot,
     (glbBuffer) => {
-      // ハイライト復元
       if (prevSelected && prevSelected.userData._highlightMat) {
         prevSelected.material = createHighlightMaterial(prevSelected.userData._prevMat);
       }
@@ -762,14 +738,13 @@ btnExport.addEventListener('click', () => {
       setStatus(`書き出し完了: ${currentFileName}_separated.glb`);
     },
     (err) => {
-      console.error(err);
+      console.log(err);
       setStatus('エラー: GLBの書き出しに失敗しました。');
     },
     options
   );
 });
 
-// --- ビューポート補助ツール ---
 document.getElementById('btn-wireframe').addEventListener('click', (e) => {
   isWireframe = !isWireframe;
   e.target.classList.toggle('active', isWireframe);

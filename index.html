@@ -228,7 +228,7 @@
       <input type="checkbox" id="color-preview" checked>
     </div>
 
-    <button class="btn" id="btn-separate" disabled>選択メッシュを連結パーツごとに分割</button>
+    <button class="btn" id="btn-separate" disabled>選択メッシュを連結パーツごとに分割 (ボーン除去)</button>
     <button class="btn btn-success" id="btn-export" disabled>GLBとして書き出し</button>
   </div>
 
@@ -492,7 +492,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 
 btnSeparate.addEventListener('click', () => {
   if (!selectedMesh) return;
-  setStatus('連結パーツを解析中...');
+  setStatus('連結パーツを解析・ボーン除去中...');
 
   setTimeout(() => {
     try {
@@ -500,7 +500,7 @@ btnSeparate.addEventListener('click', () => {
       if (resultCount <= 1) {
         setStatus('このメッシュは既に単一の連結パーツで構成されています（許容誤差を変えてお試しください）。');
       } else {
-        setStatus('分割完了: ' + resultCount + ' 個の連結パーツに分離しました！');
+        setStatus('分割完了: ' + resultCount + ' 個の独立パーツに分離しました（ボーン除去済み）！');
       }
     } catch (err) {
       console.error(err);
@@ -517,54 +517,56 @@ function separateLooseParts(targetMesh) {
 
   targetMesh.updateMatrixWorld(true);
   const geom = targetMesh.geometry.clone();
-  
-  // もしSkinnedMeshの場合、現在のバインドポーズ（変形後のワールド座標）の頂点位置に一度ベイクして通常のMeshに変換する
-  if (targetMesh.isSkinnedMesh) {
-    targetMesh.skinnedMeshToMesh ? null : targetMesh.applyMatrix4(targetMesh.matrixWorld);
-    // スキンウェイトの影響を実座標に反映するため、頂点をワールド/ローカル位置に変換
-    const pos = geom.attributes.position;
+
+  // スキニングメッシュ（ボーン付き）の場合、現在の変形後の正しいワールド/ローカル位置に頂点を完全にベイクして通常のMeshへ変換
+  if (targetMesh.isSkinnedMesh && targetMesh.skeleton) {
+    const posAttr = geom.attributes.position;
     const v = new THREE.Vector3();
     const skinnedV = new THREE.Vector3();
     const boneMatrices = targetMesh.skeleton.boneMatrices;
     const skinIndices = geom.attributes.skinIndex;
     const skinWeights = geom.attributes.skinWeight;
-    const bindMatrix = targetMesh.bindMatrix;
     const bindMatrixInverse = targetMesh.bindMatrixInverse;
 
     if (skinIndices && skinWeights && boneMatrices) {
-      for (let i = 0; i < pos.count; i++) {
-        v.fromBufferAttribute(pos, i);
-        v.applyMatrix4(bindMatrix);
-        
+      for (let i = 0; i < posAttr.count; i++) {
+        v.fromBufferAttribute(posAttr, i);
+        v.applyMatrix4(targetMesh.bindMatrix);
+
         let skinned = new THREE.Vector3(0, 0, 0);
         const weight = new THREE.Vector4();
         const index = new THREE.Vector4();
         index.fromBufferAttribute(skinIndices, i);
         weight.fromBufferAttribute(skinWeights, i);
 
-        if (weight.x > 0) {
+        if (weight.x > 0 && targetMesh.skeleton.bones[index.x]) {
           skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.x].matrixWorld).applyMatrix4(bindMatrixInverse);
           skinned.addScaledVector(skinnedV, weight.x);
         }
-        if (weight.y > 0) {
+        if (weight.y > 0 && targetMesh.skeleton.bones[index.y]) {
           skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.y].matrixWorld).applyMatrix4(bindMatrixInverse);
           skinned.addScaledVector(skinnedV, weight.y);
         }
-        if (weight.z > 0) {
+        if (weight.z > 0 && targetMesh.skeleton.bones[index.z]) {
           skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.z].matrixWorld).applyMatrix4(bindMatrixInverse);
           skinned.addScaledVector(skinnedV, weight.z);
         }
-        if (weight.w > 0) {
+        if (weight.w > 0 && targetMesh.skeleton.bones[index.w]) {
           skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.w].matrixWorld).applyMatrix4(bindMatrixInverse);
           skinned.addScaledVector(skinnedV, weight.w);
         }
 
-        pos.setXYZ(i, skinned.x, skinned.y, skinned.z);
+        posAttr.setXYZ(i, skinned.x, skinned.y, skinned.z);
       }
-      geom.deleteAttribute('skinIndex');
-      geom.deleteAttribute('skinWeight');
     }
   }
+
+  // ボーン関連の属性を完全に削除（純粋な静的メッシュにする）
+  geom.deleteAttribute('skinIndex');
+  geom.deleteAttribute('skinWeight');
+
+  // ワールド行列をジオメトリに適用して、モデルの親階層やトランスフォームに依存しない正確な絶対座標にする
+  geom.applyMatrix4(targetMesh.matrixWorld);
 
   const posAttr = geom.attributes.position;
   const vertexCount = posAttr.count;
@@ -758,9 +760,12 @@ function separateLooseParts(targetMesh) {
     const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
     const newMesh = new THREE.Mesh(newGeom, finalMat);
     newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
-    newMesh.position.copy(targetMesh.position);
-    newMesh.quaternion.copy(targetMesh.quaternion);
-    newMesh.scale.copy(targetMesh.scale);
+    
+    // 既にワールド座標が適用済みのため、トランスフォームは単位行列にリセット
+    newMesh.position.set(0, 0, 0);
+    newMesh.quaternion.identity();
+    newMesh.scale.set(1, 1, 1);
+    
     newMesh.castShadow = targetMesh.castShadow;
     newMesh.receiveShadow = targetMesh.receiveShadow;
     newMesh.frustumCulled = false;

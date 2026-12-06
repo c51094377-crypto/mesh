@@ -223,7 +223,7 @@
       </select>
     </div>
 
-    <button class="btn" id="btn-separate" disabled>選択メッシュを連結パーツごとに分割 (ボーン除去)</button>
+    <button class="btn" id="btn-separate" disabled>選択メッシュを連結パーツごとに分割</button>
     <button class="btn btn-success" id="btn-export" disabled>GLBとして書き出し</button>
   </div>
 
@@ -257,7 +257,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(45, viewport.clientWidth / viewport.clientHeight, 0.001, 5000);
 camera.position.set(2.5, 2.0, 3.5);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setSize(viewport.clientWidth, viewport.clientHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -267,11 +267,11 @@ viewport.appendChild(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
-scene.add(new THREE.AmbientLight(0xffffff, 1.3));
-const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.8);
+scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+const dirLight1 = new THREE.DirectionalLight(0xffffff, 2.0);
 dirLight1.position.set(5, 10, 7);
 scene.add(dirLight1);
-const dirLight2 = new THREE.DirectionalLight(0x90b4ff, 0.9);
+const dirLight2 = new THREE.DirectionalLight(0x90b4ff, 1.0);
 dirLight2.position.set(-5, -3, -5);
 scene.add(dirLight2);
 
@@ -346,6 +346,12 @@ function loadGLBFile(file) {
     loadedRoot.traverse((obj) => {
       if (obj.isMesh) {
         obj.frustumCulled = false;
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach(m => {
+            m.needsUpdate = true;
+          });
+        }
       }
     });
 
@@ -486,7 +492,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 
 btnSeparate.addEventListener('click', () => {
   if (!selectedMesh) return;
-  setStatus('連結パーツを解析・ボーン除去中...');
+  setStatus('連結パーツを解析中...');
 
   setTimeout(() => {
     try {
@@ -494,7 +500,7 @@ btnSeparate.addEventListener('click', () => {
       if (resultCount <= 1) {
         setStatus('このメッシュは既に単一の連結パーツで構成されています（許容誤差を変えてお試しください）。');
       } else {
-        setStatus('分割完了: ' + resultCount + ' 個の独立パーツに分離しました（ボーン除去済み）！');
+        setStatus('分割完了: ' + resultCount + ' 個のパーツに分離しました！');
       }
     } catch (err) {
       console.error(err);
@@ -512,6 +518,7 @@ function separateLooseParts(targetMesh) {
   targetMesh.updateMatrixWorld(true);
   const geom = targetMesh.geometry.clone();
 
+  // スキニングメッシュの場合、現在のポーズ形状を正確に保持したまま分離するためのジオメトリ変換
   if (targetMesh.isSkinnedMesh && targetMesh.skeleton) {
     const posAttr = geom.attributes.position;
     const v = new THREE.Vector3();
@@ -554,8 +561,6 @@ function separateLooseParts(targetMesh) {
     }
   }
 
-  geom.deleteAttribute('skinIndex');
-  geom.deleteAttribute('skinWeight');
   geom.applyMatrix4(targetMesh.matrixWorld);
 
   const posAttr = geom.attributes.position;
@@ -666,6 +671,11 @@ function separateLooseParts(targetMesh) {
   const remap = new Int32Array(vertexCount);
   const createdMeshes = [];
 
+  const isSkinned = Boolean(targetMesh.isSkinnedMesh && targetMesh.skeleton);
+  const sharedSkeleton = isSkinned ? targetMesh.skeleton : null;
+  const sharedBindMatrix = isSkinned ? targetMesh.bindMatrix.clone() : null;
+  const maxBoneIndex = isSkinned ? Math.max(0, sharedSkeleton.bones.length - 1) : 0;
+
   islands.forEach((islandTris, islandIdx) => {
     remap.fill(-1);
     const usedOldVerts = [];
@@ -693,18 +703,53 @@ function separateLooseParts(targetMesh) {
     for (const name of attrNames) {
       const oldAttr = geom.attributes[name];
       const itemSize = oldAttr.itemSize;
-      const ArrayType = oldAttr.array.constructor;
-      const newArray = new ArrayType(newVertCount * itemSize);
 
-      for (let nv = 0; nv < newVertCount; nv++) {
-        const ov = usedOldVerts[nv];
-        const srcOffset = ov * itemSize;
-        const dstOffset = nv * itemSize;
-        for (let s = 0; s < itemSize; s++) {
-          newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
+      if (name === 'skinIndex' && isSkinned) {
+        const newArray = new Uint16Array(newVertCount * itemSize);
+        for (let nv = 0; nv < newVertCount; nv++) {
+          const ov = usedOldVerts[nv];
+          const srcOffset = ov * itemSize;
+          const dstOffset = nv * itemSize;
+          for (let s = 0; s < itemSize; s++) {
+            const rawIdx = Math.round(oldAttr.array[srcOffset + s]) || 0;
+            newArray[dstOffset + s] = Math.min(Math.max(rawIdx, 0), maxBoneIndex);
+          }
         }
+        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, false));
+      } else if (name === 'skinWeight' && isSkinned) {
+        const newArray = new Float32Array(newVertCount * itemSize);
+        for (let nv = 0; nv < newVertCount; nv++) {
+          const ov = usedOldVerts[nv];
+          const srcOffset = ov * itemSize;
+          const dstOffset = nv * itemSize;
+          let sum = 0;
+          for (let s = 0; s < itemSize; s++) {
+            const w = Math.max(0, Number(oldAttr.array[srcOffset + s]) || 0);
+            newArray[dstOffset + s] = w;
+            sum += w;
+          }
+          if (sum > 0) {
+            for (let s = 0; s < itemSize; s++) {
+              newArray[dstOffset + s] /= sum;
+            }
+          } else if (itemSize > 0) {
+            newArray[dstOffset] = 1.0;
+          }
+        }
+        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, false));
+      } else {
+        const ArrayType = oldAttr.array.constructor;
+        const newArray = new ArrayType(newVertCount * itemSize);
+        for (let nv = 0; nv < newVertCount; nv++) {
+          const ov = usedOldVerts[nv];
+          const srcOffset = ov * itemSize;
+          const dstOffset = nv * itemSize;
+          for (let s = 0; s < itemSize; s++) {
+            newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
+          }
+        }
+        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
       }
-      newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
     }
 
     if (newVertCount <= 65535) {
@@ -723,6 +768,7 @@ function separateLooseParts(targetMesh) {
         usedMatMap.set(origIdx, partMaterials.length);
         const srcMat = origMaterials[origIdx] || origMaterials[0];
         const clonedMat = srcMat.clone();
+        clonedMat.needsUpdate = true;
         clonedMat.wireframe = isWireframe;
         partMaterials.push(clonedMat);
       }
@@ -743,18 +789,32 @@ function separateLooseParts(targetMesh) {
     newGeom.computeBoundingSphere();
 
     const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
-    const newMesh = new THREE.Mesh(newGeom, finalMat);
-    newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
+    let newMesh;
 
-    newMesh.position.set(0, 0, 0);
-    newMesh.quaternion.identity();
-    newMesh.scale.set(1, 1, 1);
+    if (isSkinned) {
+      newMesh = new THREE.SkinnedMesh(newGeom, finalMat);
+      newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
+      newMesh.position.set(0, 0, 0);
+      newMesh.quaternion.identity();
+      newMesh.scale.set(1, 1, 1);
+      newMesh.castShadow = targetMesh.castShadow;
+      newMesh.receiveShadow = targetMesh.receiveShadow;
+      newMesh.frustumCulled = false;
+      newMesh.bindMode = targetMesh.bindMode;
+      newMesh.bind(sharedSkeleton, sharedBindMatrix);
+      parent.add(newMesh);
+    } else {
+      newMesh = new THREE.Mesh(newGeom, finalMat);
+      newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
+      newMesh.position.set(0, 0, 0);
+      newMesh.quaternion.identity();
+      newMesh.scale.set(1, 1, 1);
+      newMesh.castShadow = targetMesh.castShadow;
+      newMesh.receiveShadow = targetMesh.receiveShadow;
+      newMesh.frustumCulled = false;
+      parent.add(newMesh);
+    }
 
-    newMesh.castShadow = targetMesh.castShadow;
-    newMesh.receiveShadow = targetMesh.receiveShadow;
-    newMesh.frustumCulled = false;
-
-    parent.add(newMesh);
     createdMeshes.push(newMesh);
   });
 
@@ -784,7 +844,9 @@ btnExport.addEventListener('click', () => {
   const exporter = new GLTFExporter();
   const options = {
     binary: true,
-    animations: loadedAnimations
+    animations: loadedAnimations,
+    embedImages: true,
+    forceIndices: true
   };
 
   exporter.parse(

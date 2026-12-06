@@ -515,7 +515,57 @@ function separateLooseParts(targetMesh) {
     delete targetMesh.userData._highlightMat;
   }
 
-  const geom = targetMesh.geometry;
+  targetMesh.updateMatrixWorld(true);
+  const geom = targetMesh.geometry.clone();
+  
+  // もしSkinnedMeshの場合、現在のバインドポーズ（変形後のワールド座標）の頂点位置に一度ベイクして通常のMeshに変換する
+  if (targetMesh.isSkinnedMesh) {
+    targetMesh.skinnedMeshToMesh ? null : targetMesh.applyMatrix4(targetMesh.matrixWorld);
+    // スキンウェイトの影響を実座標に反映するため、頂点をワールド/ローカル位置に変換
+    const pos = geom.attributes.position;
+    const v = new THREE.Vector3();
+    const skinnedV = new THREE.Vector3();
+    const boneMatrices = targetMesh.skeleton.boneMatrices;
+    const skinIndices = geom.attributes.skinIndex;
+    const skinWeights = geom.attributes.skinWeight;
+    const bindMatrix = targetMesh.bindMatrix;
+    const bindMatrixInverse = targetMesh.bindMatrixInverse;
+
+    if (skinIndices && skinWeights && boneMatrices) {
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i);
+        v.applyMatrix4(bindMatrix);
+        
+        let skinned = new THREE.Vector3(0, 0, 0);
+        const weight = new THREE.Vector4();
+        const index = new THREE.Vector4();
+        index.fromBufferAttribute(skinIndices, i);
+        weight.fromBufferAttribute(skinWeights, i);
+
+        if (weight.x > 0) {
+          skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.x].matrixWorld).applyMatrix4(bindMatrixInverse);
+          skinned.addScaledVector(skinnedV, weight.x);
+        }
+        if (weight.y > 0) {
+          skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.y].matrixWorld).applyMatrix4(bindMatrixInverse);
+          skinned.addScaledVector(skinnedV, weight.y);
+        }
+        if (weight.z > 0) {
+          skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.z].matrixWorld).applyMatrix4(bindMatrixInverse);
+          skinned.addScaledVector(skinnedV, weight.z);
+        }
+        if (weight.w > 0) {
+          skinnedV.copy(v).applyMatrix4(targetMesh.skeleton.bones[index.w].matrixWorld).applyMatrix4(bindMatrixInverse);
+          skinned.addScaledVector(skinnedV, weight.w);
+        }
+
+        pos.setXYZ(i, skinned.x, skinned.y, skinned.z);
+      }
+      geom.deleteAttribute('skinIndex');
+      geom.deleteAttribute('skinWeight');
+    }
+  }
+
   const posAttr = geom.attributes.position;
   const vertexCount = posAttr.count;
   const indexAttr = geom.index;
@@ -625,12 +675,6 @@ function separateLooseParts(targetMesh) {
   const useColorPreview = colorPreviewCheck.checked;
   const createdMeshes = [];
 
-  // スキニング情報（元のSkeletonインスタンスを必ず共有し、ボーン数を確認）
-  const isSkinned = Boolean(targetMesh.isSkinnedMesh && targetMesh.skeleton);
-  const sharedSkeleton = isSkinned ? targetMesh.skeleton : null;
-  const sharedBindMatrix = isSkinned ? targetMesh.bindMatrix.clone() : null;
-  const maxBoneIndex = isSkinned ? Math.max(0, sharedSkeleton.bones.length - 1) : 0;
-
   islands.forEach((islandTris, islandIdx) => {
     remap.fill(-1);
     const usedOldVerts = [];
@@ -658,55 +702,18 @@ function separateLooseParts(targetMesh) {
     for (const name of attrNames) {
       const oldAttr = geom.attributes[name];
       const itemSize = oldAttr.itemSize;
+      const ArrayType = oldAttr.array.constructor;
+      const newArray = new ArrayType(newVertCount * itemSize);
 
-      if (name === 'skinIndex') {
-        // GLTFExporterが確実に整数ジョイント配列として扱えるようUint16Arrayでクランプ出力
-        const newArray = new Uint16Array(newVertCount * itemSize);
-        for (let nv = 0; nv < newVertCount; nv++) {
-          const ov = usedOldVerts[nv];
-          const srcOffset = ov * itemSize;
-          const dstOffset = nv * itemSize;
-          for (let s = 0; s < itemSize; s++) {
-            const rawIdx = Math.round(oldAttr.array[srcOffset + s]) || 0;
-            newArray[dstOffset + s] = Math.min(Math.max(rawIdx, 0), maxBoneIndex);
-          }
+      for (let nv = 0; nv < newVertCount; nv++) {
+        const ov = usedOldVerts[nv];
+        const srcOffset = ov * itemSize;
+        const dstOffset = nv * itemSize;
+        for (let s = 0; s < itemSize; s++) {
+          newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
         }
-        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, false));
-      } else if (name === 'skinWeight') {
-        // ウェイト合計を1.0に正規化してFloat32Arrayで格納
-        const newArray = new Float32Array(newVertCount * itemSize);
-        for (let nv = 0; nv < newVertCount; nv++) {
-          const ov = usedOldVerts[nv];
-          const srcOffset = ov * itemSize;
-          const dstOffset = nv * itemSize;
-          let sum = 0;
-          for (let s = 0; s < itemSize; s++) {
-            const w = Math.max(0, Number(oldAttr.array[srcOffset + s]) || 0);
-            newArray[dstOffset + s] = w;
-            sum += w;
-          }
-          if (sum > 0) {
-            for (let s = 0; s < itemSize; s++) {
-              newArray[dstOffset + s] /= sum;
-            }
-          } else if (itemSize > 0) {
-            newArray[dstOffset] = 1.0;
-          }
-        }
-        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, false));
-      } else {
-        const ArrayType = oldAttr.array.constructor;
-        const newArray = new ArrayType(newVertCount * itemSize);
-        for (let nv = 0; nv < newVertCount; nv++) {
-          const ov = usedOldVerts[nv];
-          const srcOffset = ov * itemSize;
-          const dstOffset = nv * itemSize;
-          for (let s = 0; s < itemSize; s++) {
-            newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
-          }
-        }
-        newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
       }
+      newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
     }
 
     if (newVertCount <= 65535) {
@@ -749,38 +756,22 @@ function separateLooseParts(targetMesh) {
     newGeom.computeBoundingSphere();
 
     const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
-    let newMesh;
+    const newMesh = new THREE.Mesh(newGeom, finalMat);
+    newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
+    newMesh.position.copy(targetMesh.position);
+    newMesh.quaternion.copy(targetMesh.quaternion);
+    newMesh.scale.copy(targetMesh.scale);
+    newMesh.castShadow = targetMesh.castShadow;
+    newMesh.receiveShadow = targetMesh.receiveShadow;
+    newMesh.frustumCulled = false;
 
-    if (isSkinned) {
-      newMesh = new THREE.SkinnedMesh(newGeom, finalMat);
-      newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
-      newMesh.position.copy(targetMesh.position);
-      newMesh.quaternion.copy(targetMesh.quaternion);
-      newMesh.scale.copy(targetMesh.scale);
-      newMesh.castShadow = targetMesh.castShadow;
-      newMesh.receiveShadow = targetMesh.receiveShadow;
-      newMesh.frustumCulled = false;
-      newMesh.bindMode = targetMesh.bindMode;
-      // 重要: 元のSkeletonインスタンスをそのまま共有バインドする（複製しない）
-      newMesh.bind(sharedSkeleton, sharedBindMatrix);
-      parent.add(newMesh);
-    } else {
-      newMesh = new THREE.Mesh(newGeom, finalMat);
-      newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
-      newMesh.position.copy(targetMesh.position);
-      newMesh.quaternion.copy(targetMesh.quaternion);
-      newMesh.scale.copy(targetMesh.scale);
-      newMesh.castShadow = targetMesh.castShadow;
-      newMesh.receiveShadow = targetMesh.receiveShadow;
-      newMesh.frustumCulled = false;
-      parent.add(newMesh);
-    }
-
+    parent.add(newMesh);
     createdMeshes.push(newMesh);
   });
 
   parent.remove(targetMesh);
   geom.dispose();
+  targetMesh.geometry.dispose();
   loadedRoot.updateMatrixWorld(true);
 
   selectedMesh = null;

@@ -74,7 +74,6 @@
   .btn-secondary:hover:not(:disabled) { background: #37404e; }
   .btn-success { background: var(--success); color: #06281e; }
   .btn-success:hover:not(:disabled) { background: #059669; color: #fff; }
-  /* iPad/Safariでも確実にタップでファイル選択が開くように画面外配置 */
   .sr-only-input {
     position: absolute;
     width: 1px;
@@ -93,7 +92,7 @@
     color: var(--muted);
     font-size: 12px;
   }
-  select, input[type="number"] {
+  select {
     background: #121418;
     color: var(--text);
     border: 1px solid var(--border);
@@ -260,7 +259,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 const viewport = document.getElementById('viewport');
 const scene = new THREE.Scene();
 
-const camera = new THREE.PerspectiveCamera(45, viewport.clientWidth / viewport.clientHeight, 0.01, 1000);
+const camera = new THREE.PerspectiveCamera(45, viewport.clientWidth / viewport.clientHeight, 0.001, 5000);
 camera.position.set(2.5, 2.0, 3.5);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -273,11 +272,11 @@ viewport.appendChild(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
-scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+scene.add(new THREE.AmbientLight(0xffffff, 1.3));
 const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.8);
 dirLight1.position.set(5, 10, 7);
 scene.add(dirLight1);
-const dirLight2 = new THREE.DirectionalLight(0x90b4ff, 0.8);
+const dirLight2 = new THREE.DirectionalLight(0x90b4ff, 0.9);
 dirLight2.position.set(-5, -3, -5);
 scene.add(dirLight2);
 
@@ -289,7 +288,6 @@ let loadedAnimations = [];
 let skeletonHelper = null;
 let selectedMesh = null;
 let meshListData = [];
-let originalMaterialsMap = new WeakMap();
 let isWireframe = false;
 let showBones = false;
 let currentFileName = 'separated_model';
@@ -336,7 +334,7 @@ window.addEventListener('drop', (e) => {
 
 function loadGLBFile(file) {
   currentFileName = file.name.replace(/\.(glb|gltf)$/i, '');
-  setStatus(`「${file.name}」を読み込み中...`);
+  setStatus('「' + file.name + '」を読み込み中...');
   const url = URL.createObjectURL(file);
   const loader = new GLTFLoader();
 
@@ -350,7 +348,13 @@ function loadGLBFile(file) {
 
     loadedRoot = gltf.scene;
     loadedAnimations = gltf.animations || [];
-    originalMaterialsMap = new WeakMap();
+
+    loadedRoot.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.frustumCulled = false;
+      }
+    });
+
     scene.add(loadedRoot);
     loadedRoot.updateMatrixWorld(true);
 
@@ -362,7 +366,7 @@ function loadGLBFile(file) {
     refreshMeshList();
     selectMesh(meshListData[0] || null);
     btnExport.disabled = false;
-    setStatus(`読み込み完了: ${meshListData.length}個のメッシュを検出しました。`);
+    setStatus('読み込み完了: ' + meshListData.length + '個のメッシュを検出しました。');
   }, undefined, (err) => {
     console.error(err);
     setStatus('エラー: GLBファイルの読み込みに失敗しました。');
@@ -370,14 +374,21 @@ function loadGLBFile(file) {
 }
 
 function fitCameraToObject(obj) {
+  obj.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(obj);
   if (box.isEmpty()) return;
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z);
+  if (!isFinite(maxDim) || maxDim <= 0) return;
+
   const fov = camera.fov * (Math.PI / 180);
   let cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.6;
-  cameraZ = Math.max(cameraZ, 0.5);
+  cameraZ = Math.max(cameraZ, 0.1);
+
+  camera.near = Math.max(maxDim / 1000, 0.0001);
+  camera.far = Math.max(maxDim * 100, 1000);
+  camera.updateProjectionMatrix();
 
   camera.position.set(center.x + cameraZ * 0.6, center.y + cameraZ * 0.4, center.z + cameraZ);
   controls.target.copy(center);
@@ -391,13 +402,10 @@ function refreshMeshList() {
   loadedRoot.traverse((child) => {
     if (child.isMesh) {
       meshListData.push(child);
-      if (!originalMaterialsMap.has(child)) {
-        originalMaterialsMap.set(child, child.material);
-      }
     }
   });
 
-  meshCountEl.textContent = `${meshListData.length} 個`;
+  meshCountEl.textContent = meshListData.length + ' 個';
   meshListEl.innerHTML = '';
 
   meshListData.forEach((mesh, idx) => {
@@ -409,7 +417,7 @@ function refreshMeshList() {
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'mesh-name';
-    nameSpan.textContent = mesh.name || `Mesh_${idx}`;
+    nameSpan.textContent = mesh.name || ('Mesh_' + idx);
     nameSpan.title = nameSpan.textContent;
 
     const rightBox = document.createElement('div');
@@ -425,7 +433,7 @@ function refreshMeshList() {
 
     const polyBadge = document.createElement('span');
     polyBadge.className = 'badge';
-    polyBadge.textContent = `${Math.round(triCount)}△`;
+    polyBadge.textContent = Math.round(triCount) + '△';
     rightBox.appendChild(polyBadge);
 
     item.appendChild(nameSpan);
@@ -451,7 +459,7 @@ function selectMesh(mesh) {
     const triCount = selectedMesh.geometry.index
       ? selectedMesh.geometry.index.count / 3
       : selectedMesh.geometry.attributes.position.count / 3;
-    setStatus(`選択中: 「${selectedMesh.name || '名称なし'}」 (${Math.round(triCount)} ポリゴン)`);
+    setStatus('選択中: 「' + (selectedMesh.name || '名称なし') + '」 (' + Math.round(triCount) + ' ポリゴン)');
   }
   refreshMeshList();
 }
@@ -492,11 +500,11 @@ btnSeparate.addEventListener('click', () => {
       if (resultCount <= 1) {
         setStatus('このメッシュは既に単一の連結パーツで構成されています（許容誤差を変えてお試しください）。');
       } else {
-        setStatus(`分割完了: ${resultCount} 個の連結パーツに分離しました！`);
+        setStatus('分割完了: ' + resultCount + ' 個の連結パーツに分離しました！');
       }
     } catch (err) {
       console.error(err);
-      setStatus(`エラー: 分割処理中に問題が発生しました (${err.message})`);
+      setStatus('エラー: 分割処理中に問題が発生しました (' + err.message + ')');
     }
   }, 20);
 });
@@ -515,7 +523,6 @@ function separateLooseParts(targetMesh) {
 
   if (triCount === 0) return 0;
 
-  // モデルのバウンディングボックスサイズに応じて相対許容誤差を計算（スケール差による破綻防止）
   geom.computeBoundingBox();
   const bboxSize = new THREE.Vector3();
   geom.boundingBox.getSize(bboxSize);
@@ -531,7 +538,7 @@ function separateLooseParts(targetMesh) {
     const x = Math.round(posAttr.getX(i) * invTol);
     const y = Math.round(posAttr.getY(i) * invTol);
     const z = Math.round(posAttr.getZ(i) * invTol);
-    const key = `${x},${y},${z}`;
+    const key = x + ',' + y + ',' + z;
     let cid = spatialMap.get(key);
     if (cid === undefined) {
       cid = nextCanonicalId++;
@@ -619,4 +626,208 @@ function separateLooseParts(targetMesh) {
   const createdMeshes = [];
 
   islands.forEach((islandTris, islandIdx) => {
-    remap
+    remap.fill(-1);
+    const usedOldVerts = [];
+
+    islandTris.sort((a, b) => triMaterialIndex[a] - triMaterialIndex[b]);
+
+    const newIndices = new Uint32Array(islandTris.length * 3);
+    for (let i = 0; i < islandTris.length; i++) {
+      const t = islandTris[i];
+      for (let k = 0; k < 3; k++) {
+        const oldV = triIndices[t * 3 + k];
+        let newV = remap[oldV];
+        if (newV === -1) {
+          newV = usedOldVerts.length;
+          remap[oldV] = newV;
+          usedOldVerts.push(oldV);
+        }
+        newIndices[i * 3 + k] = newV;
+      }
+    }
+
+    const newGeom = new THREE.BufferGeometry();
+    const newVertCount = usedOldVerts.length;
+
+    for (const name of attrNames) {
+      const oldAttr = geom.attributes[name];
+      const itemSize = oldAttr.itemSize;
+      const ArrayType = oldAttr.array.constructor;
+      const newArray = new ArrayType(newVertCount * itemSize);
+
+      for (let nv = 0; nv < newVertCount; nv++) {
+        const ov = usedOldVerts[nv];
+        const srcOffset = ov * itemSize;
+        const dstOffset = nv * itemSize;
+        for (let s = 0; s < itemSize; s++) {
+          newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
+        }
+      }
+      newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
+    }
+
+    if (newVertCount <= 65535) {
+      newGeom.setIndex(new THREE.BufferAttribute(new Uint16Array(newIndices), 1));
+    } else {
+      newGeom.setIndex(new THREE.BufferAttribute(newIndices, 1));
+    }
+
+    const usedMatMap = new Map();
+    const partMaterials = [];
+    let groupStart = 0;
+    let currentMatIdx = triMaterialIndex[islandTris[0]];
+
+    const getLocalMatIndex = (origIdx) => {
+      if (!usedMatMap.has(origIdx)) {
+        usedMatMap.set(origIdx, partMaterials.length);
+        const srcMat = origMaterials[origIdx] || origMaterials[0];
+        const clonedMat = srcMat.clone();
+        if (useColorPreview) {
+          const hue = (islandIdx * 0.618033988749895) % 1;
+          clonedMat.color = new THREE.Color().setHSL(hue, 0.65, 0.58);
+        }
+        clonedMat.wireframe = isWireframe;
+        partMaterials.push(clonedMat);
+      }
+      return usedMatMap.get(origIdx);
+    };
+
+    for (let i = 0; i < islandTris.length; i++) {
+      const mIdx = triMaterialIndex[islandTris[i]];
+      if (mIdx !== currentMatIdx) {
+        const count = i * 3 - groupStart;
+        newGeom.addGroup(groupStart, count, getLocalMatIndex(currentMatIdx));
+        groupStart = i * 3;
+        currentMatIdx = mIdx;
+      }
+    }
+    newGeom.addGroup(groupStart, islandTris.length * 3 - groupStart, getLocalMatIndex(currentMatIdx));
+    newGeom.computeBoundingBox();
+    newGeom.computeBoundingSphere();
+
+    const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
+    let newMesh;
+
+    if (targetMesh.isSkinnedMesh) {
+      newMesh = new THREE.SkinnedMesh(newGeom, finalMat);
+      newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
+      newMesh.position.copy(targetMesh.position);
+      newMesh.quaternion.copy(targetMesh.quaternion);
+      newMesh.scale.copy(targetMesh.scale);
+      newMesh.castShadow = targetMesh.castShadow;
+      newMesh.receiveShadow = targetMesh.receiveShadow;
+      newMesh.frustumCulled = false;
+      parent.add(newMesh);
+      newMesh.updateMatrixWorld(true);
+
+      if (targetMesh.skeleton) {
+        newMesh.bindMode = targetMesh.bindMode;
+        const clonedSkeleton = new THREE.Skeleton(
+          targetMesh.skeleton.bones,
+          targetMesh.skeleton.boneInverses.map((m) => m.clone())
+        );
+        newMesh.bind(clonedSkeleton, targetMesh.bindMatrix.clone());
+      }
+    } else {
+      newMesh = new THREE.Mesh(newGeom, finalMat);
+      newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
+      newMesh.position.copy(targetMesh.position);
+      newMesh.quaternion.copy(targetMesh.quaternion);
+      newMesh.scale.copy(targetMesh.scale);
+      newMesh.castShadow = targetMesh.castShadow;
+      newMesh.receiveShadow = targetMesh.receiveShadow;
+      newMesh.frustumCulled = false;
+      parent.add(newMesh);
+    }
+
+    createdMeshes.push(newMesh);
+  });
+
+  parent.remove(targetMesh);
+  geom.dispose();
+
+  selectedMesh = null;
+  refreshMeshList();
+  if (createdMeshes.length > 0) {
+    selectMesh(createdMeshes[0]);
+  }
+  return islands.length;
+}
+
+btnExport.addEventListener('click', () => {
+  if (!loadedRoot) return;
+  setStatus('GLBファイルを生成中...');
+
+  const prevSelected = selectedMesh;
+  if (prevSelected && prevSelected.userData._highlightMat) {
+    prevSelected.material = prevSelected.userData._prevMat;
+  }
+
+  const exporter = new GLTFExporter();
+  const options = {
+    binary: true,
+    animations: loadedAnimations
+  };
+
+  exporter.parse(
+    loadedRoot,
+    (glbBuffer) => {
+      if (prevSelected && prevSelected.userData._highlightMat) {
+        prevSelected.material = createHighlightMaterial(prevSelected.userData._prevMat);
+      }
+
+      const blob = new Blob([glbBuffer], { type: 'model/gltf-binary' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = currentFileName + '_separated.glb';
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatus('書き出し完了: ' + currentFileName + '_separated.glb');
+    },
+    (err) => {
+      console.error(err);
+      setStatus('エラー: GLBの書き出しに失敗しました。');
+    },
+    options
+  );
+});
+
+document.getElementById('btn-wireframe').addEventListener('click', (e) => {
+  isWireframe = !isWireframe;
+  e.target.classList.toggle('active', isWireframe);
+  meshListData.forEach((m) => {
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    mats.forEach((mat) => { mat.wireframe = isWireframe; });
+    if (m.userData._prevMat) {
+      const prevMats = Array.isArray(m.userData._prevMat) ? m.userData._prevMat : [m.userData._prevMat];
+      prevMats.forEach((mat) => { mat.wireframe = isWireframe; });
+    }
+  });
+});
+
+document.getElementById('btn-bones').addEventListener('click', (e) => {
+  showBones = !showBones;
+  e.target.classList.toggle('active', showBones);
+  if (skeletonHelper) skeletonHelper.visible = showBones;
+});
+
+document.getElementById('btn-reset-cam').addEventListener('click', () => {
+  if (loadedRoot) fitCameraToObject(loadedRoot);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = viewport.clientWidth / viewport.clientHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

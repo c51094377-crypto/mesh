@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GLB Loose Parts Separator</title>
+<style>
+  :root {
+    --bg: #121418;
+    --panel: #1b1f26;
+    --border: #2c333f;
+    --text: #e2e8f0;
+    --muted: #8b9bb4;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --success: #10b981;
+    --warning: #f59e0b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  #sidebar {
+    width: 340px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    z-index: 10;
+  }
+  .header {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 700;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .controls {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .btn {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    padding: 9px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13px;
+    text-align: center;
+    transition: background 0.15s;
+  }
+  .btn:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-secondary {
+    background: #2b323d;
+    border: 1px solid var(--border);
+  }
+  .btn-secondary:hover:not(:disabled) { background: #37404e; }
+  .btn-success { background: var(--success); color: #06281e; }
+  .btn-success:hover:not(:disabled) { background: #059669; color: #fff; }
+  .option-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  select, input[type="number"] {
+    background: #121418;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+  .tree-header {
+    padding: 8px 16px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    background: #16191f;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+  }
+  #mesh-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+  }
+  .mesh-item {
+    padding: 7px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 2px;
+    border: 1px solid transparent;
+  }
+  .mesh-item:hover { background: #252b34; }
+  .mesh-item.selected {
+    background: rgba(59, 130, 246, 0.2);
+    border-color: var(--accent);
+  }
+  .mesh-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 190px;
+  }
+  .badge {
+    font-size: 10px;
+    padding: 2px 5px;
+    border-radius: 3px;
+    background: #2b323d;
+    color: var(--muted);
+  }
+  .badge.skinned { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+  #status-bar {
+    padding: 10px 16px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    background: #16191f;
+    min-height: 40px;
+    line-height: 1.4;
+  }
+  #viewport {
+    flex: 1;
+    position: relative;
+    background: radial-gradient(circle at center, #232832 0%, #121418 100%);
+  }
+  #drop-overlay {
+    position: absolute;
+    inset: 16px;
+    border: 2px dashed var(--accent);
+    border-radius: 12px;
+    background: rgba(18, 20, 24, 0.85);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    font-weight: 600;
+    pointer-events: none;
+    z-index: 20;
+  }
+  .viewport-tools {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: flex;
+    gap: 8px;
+    z-index: 5;
+  }
+  .chip {
+    background: rgba(27, 31, 38, 0.85);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    backdrop-filter: blur(4px);
+  }
+  .chip.active { border-color: var(--accent); color: #60a5fa; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="sidebar">
+  <div class="header">
+    <span>GLB 連結パーツ自動分離</span>
+  </div>
+
+  <div class="controls">
+    <input type="file" id="file-input" accept=".glb,.gltf" hidden>
+    <button class="btn btn-secondary" id="btn-load">GLBファイルを開く (またはドロップ)</button>
+
+    <div class="option-row">
+      <label for="weld-tol">頂点結合判定の許容誤差</label>
+      <select id="weld-tol">
+        <option value="1e-6">厳密 (0.000001)</option>
+        <option value="1e-5" selected>標準 / PMX推奨 (0.00001)</option>
+        <option value="1e-4">緩め (0.0001)</option>
+      </select>
+    </div>
+
+    <div class="option-row">
+      <label for="color-preview">分離後にパーツを色分けプレビュー</label>
+      <input type="checkbox" id="color-preview" checked>
+    </div>
+
+    <button class="btn" id="btn-separate" disabled>選択メッシュを連結パーツごとに分割</button>
+    <button class="btn btn-success" id="btn-export" disabled>GLBとして書き出し</button>
+  </div>
+
+  <div class="tree-header">
+    <span>メッシュ一覧 (クリックで選択)</span>
+    <span id="mesh-count">0 個</span>
+  </div>
+  <div id="mesh-list"></div>
+
+  <div id="status-bar">GLBファイルを読み込んでください。</div>
+</div>
+
+<div id="viewport">
+  <div class="viewport-tools">
+    <button class="chip" id="btn-wireframe">ワイヤーフレーム</button>
+    <button class="chip" id="btn-bones">ボーン表示</button>
+    <button class="chip" id="btn-reset-cam">カメラリセット</button>
+  </div>
+  <div id="drop-overlay">ここにGLBファイルをドロップ</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+
+// --- Three.js 基本セットアップ ---
+const viewport = document.getElementById('viewport');
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(45, viewport.clientWidth / viewport.clientHeight, 0.01, 1000);
+camera.position.set(2.5, 2.0, 3.5);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+viewport.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// ライトとグリッド
+scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.8);
+dirLight1.position.set(5, 10, 7);
+scene.add(dirLight1);
+const dirLight2 = new THREE.DirectionalLight(0x90b4ff, 0.8);
+dirLight2.position.set(-5, -3, -5);
+scene.add(dirLight2);
+
+const gridHelper = new THREE.GridHelper(10, 20, 0x3b4454, 0x222730);
+scene.add(gridHelper);
+
+// --- 状態管理 ---
+let loadedRoot = null;
+let loadedAnimations = [];
+let skeletonHelper = null;
+let selectedMesh = null;
+let meshListData = [];
+let originalMaterialsMap = new WeakMap();
+let isWireframe = false;
+let showBones = false;
+let currentFileName = 'separated_model';
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+// UI要素
+const fileInput = document.getElementById('file-input');
+const btnLoad = document.getElementById('btn-load');
+const btnSeparate = document.getElementById('btn-separate');
+const btnExport = document.getElementById('btn-export');
+const meshListEl = document.getElementById('mesh-list');
+const meshCountEl = document.getElementById('mesh-count');
+const statusBar = document.getElementById('status-bar');
+const weldTolSelect = document.getElementById('weld-tol');
+const colorPreviewCheck = document.getElementById('color-preview');
+
+function setStatus(msg) {
+  statusBar.textContent = msg;
+}
+
+// --- ファイル読み込み ---
+btnLoad.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', (e) => {
+  if (e.target.files[0]) loadGLBFile(e.target.files[0]);
+});
+
+window.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  document.getElementById('drop-overlay').style.display = 'flex';
+});
+window.addEventListener('dragleave', (e) => {
+  if (e.relatedTarget === null) {
+    document.getElementById('drop-overlay').style.display = 'none';
+  }
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  document.getElementById('drop-overlay').style.display = 'none';
+  if (e.dataTransfer.files[0]) loadGLBFile(e.dataTransfer.files[0]);
+});
+
+function loadGLBFile(file) {
+  currentFileName = file.name.replace(/\.(glb|gltf)$/i, '');
+  setStatus(`「${file.name}」を読み込み中...`);
+  const url = URL.createObjectURL(file);
+  const loader = new GLTFLoader();
+
+  loader.load(url, (gltf) => {
+    URL.revokeObjectURL(url);
+    if (loadedRoot) scene.remove(loadedRoot);
+    if (skeletonHelper) {
+      scene.remove(skeletonHelper);
+      skeletonHelper = null;
+    }
+
+    loadedRoot = gltf.scene;
+    loadedAnimations = gltf.animations || [];
+    originalMaterialsMap = new WeakMap();
+    scene.add(loadedRoot);
+
+    skeletonHelper = new THREE.SkeletonHelper(loadedRoot);
+    skeletonHelper.visible = showBones;
+    scene.add(skeletonHelper);
+
+    fitCameraToObject(loadedRoot);
+    refreshMeshList();
+    selectMesh(meshListData[0] || null);
+    btnExport.disabled = false;
+    setStatus(`読み込み完了: ${meshListData.length}個のメッシュを検出しました。`);
+  }, undefined, (err) => {
+    console.error(err);
+    setStatus('エラー: GLBファイルの読み込みに失敗しました。');
+  });
+}
+
+function fitCameraToObject(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  if (box.isEmpty()) return;
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z);
+  const fov = camera.fov * (Math.PI / 180);
+  let cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.6;
+  cameraZ = Math.max(cameraZ, 0.5);
+
+  camera.position.set(center.x + cameraZ * 0.6, center.y + cameraZ * 0.4, center.z + cameraZ);
+  controls.target.copy(center);
+  controls.update();
+}
+
+// --- メッシュ一覧と選択管理 ---
+function refreshMeshList() {
+  meshListData = [];
+  if (!loadedRoot) return;
+
+  loadedRoot.traverse((child) => {
+    if (child.isMesh) {
+      meshListData.push(child);
+      if (!originalMaterialsMap.has(child)) {
+        originalMaterialsMap.set(child, child.material);
+      }
+    }
+  });
+
+  meshCountEl.textContent = `${meshListData.length} 個`;
+  meshListEl.innerHTML = '';
+
+  meshListData.forEach((mesh, idx) => {
+    const item = document.createElement('div');
+    item.className = 'mesh-item' + (mesh === selectedMesh ? ' selected' : '');
+    const triCount = mesh.geometry.index
+      ? mesh.geometry.index.count / 3
+      : mesh.geometry.attributes.position.count / 3;
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'mesh-name';
+    nameSpan.textContent = mesh.name || `Mesh_${idx}`;
+    nameSpan.title = nameSpan.textContent;
+
+    const rightBox = document.createElement('div');
+    rightBox.style.display = 'flex';
+    rightBox.style.gap = '4px';
+
+    if (mesh.isSkinnedMesh) {
+      const skinBadge = document.createElement('span');
+      skinBadge.className = 'badge skinned';
+      skinBadge.textContent = 'Bone';
+      rightBox.appendChild(skinBadge);
+    }
+
+    const polyBadge = document.createElement('span');
+    polyBadge.className = 'badge';
+    polyBadge.textContent = `${Math.round(triCount)}△`;
+    rightBox.appendChild(polyBadge);
+
+    item.appendChild(nameSpan);
+    item.appendChild(rightBox);
+    item.addEventListener('click', () => selectMesh(mesh));
+    meshListEl.appendChild(item);
+  });
+}
+
+function selectMesh(mesh) {
+  // 以前の選択ハイライトを解除
+  if (selectedMesh && selectedMesh.userData._highlightMat) {
+    selectedMesh.material = selectedMesh.userData._prevMat;
+    delete selectedMesh.userData._highlightMat;
+  }
+
+  selectedMesh = mesh;
+  btnSeparate.disabled = !selectedMesh;
+
+  if (selectedMesh) {
+    selectedMesh.userData._prevMat = selectedMesh.material;
+    selectedMesh.material = createHighlightMaterial(selectedMesh.material);
+    selectedMesh.userData._highlightMat = true;
+    const triCount = selectedMesh.geometry.index
+      ? selectedMesh.geometry.index.count / 3
+      : selectedMesh.geometry.attributes.position.count / 3;
+    setStatus(`選択中: 「${selectedMesh.name || '名称なし'}」 (${Math.round(triCount)} ポリゴン)`);
+  }
+  refreshMeshList();
+}
+
+function createHighlightMaterial(baseMat) {
+  const cloneOne = (m) => {
+    const c = m.clone();
+    if (c.emissive) {
+      c.emissive.setHex(0x1d4ed8);
+      c.emissiveIntensity = 0.45;
+    }
+    c.wireframe = isWireframe;
+    return c;
+  };
+  return Array.isArray(baseMat) ? baseMat.map(cloneOne) : cloneOne(baseMat);
+}
+
+// 3Dビューポート上でのクリック選択
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !loadedRoot) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+  raycaster.setFromCamera(pointer, camera);
+  const intersects = raycaster.intersectObjects(meshListData, false);
+  if (intersects.length > 0) {
+    selectMesh(intersects[0].object);
+  }
+});
+
+// --- コア処理: 連結パーツ（アイランド）自動分離 ---
+btnSeparate.addEventListener('click', () => {
+  if (!selectedMesh) return;
+  setStatus('連結パーツを解析中...');
+
+  // UI更新を反映させるためわずかに遅延
+  setTimeout(() => {
+    try {
+      const resultCount = separateLooseParts(selectedMesh);
+      if (resultCount <= 1) {
+        setStatus('このメッシュは既に単一の連結パーツで構成されています（分割不要）。');
+      } else {
+        setStatus(`分割完了: ${resultCount} 個の連結パーツに分離しました！`);
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus(`エラー: 分割処理中に問題が発生しました (${err.message})`);
+    }
+  }, 20);
+});
+
+function separateLooseParts(targetMesh) {
+  // ハイライト用マテリアルを一時解除して元のマテリアルを取得
+  if (targetMesh.userData._highlightMat) {
+    targetMesh.material = targetMesh.userData._prevMat;
+    delete targetMesh.userData._highlightMat;
+  }
+
+  const geom = targetMesh.geometry;
+  const posAttr = geom.attributes.position;
+  const vertexCount = posAttr.count;
+  const indexAttr = geom.index;
+  const triCount = indexAttr ? indexAttr.count / 3 : vertexCount / 3;
+
+  if (triCount === 0) return 0;
+
+  // 1. 空間座標ハッシュで同一点を統合（PMX変換などでUV境界やハードエッジで頂点が分裂している対策）
+  const tolerance = parseFloat(weldTolSelect.value);
+  const invTol = 1.0 / tolerance;
+  const spatialMap = new Map();
+  const canonicalVert = new Int32Array(vertexCount);
+  let nextCanonicalId = 0;
+
+  for (let i = 0; i < vertexCount; i++) {
+    const x = Math.round(posAttr.getX(i) * invTol);
+    const y = Math.round(posAttr.getY(i) * invTol);
+    const z = Math.round(posAttr.getZ(i) * invTol);
+    const key = `${x},${y},${z}`;
+    let cid = spatialMap.get(key);
+    if (cid === undefined) {
+      cid = nextCanonicalId++;
+      spatialMap.set(key, cid);
+    }
+    canonicalVert[i] = cid;
+  }
+
+  // 2. 各統合頂点から所属する三角形リストへの隣接グラフ構築
+  const vertToTris = Array.from({ length: nextCanonicalId }, () => []);
+  const triIndices = new Int32Array(triCount * 3);
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+    const i1 = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+    triIndices[t * 3] = i0;
+    triIndices[t * 3 + 1] = i1;
+    triIndices[t * 3 + 2] = i2;
+
+    vertToTris[canonicalVert[i0]].push(t);
+    vertToTris[canonicalVert[i1]].push(t);
+    vertToTris[canonicalVert[i2]].push(t);
+  }
+
+  // 3. 幅優先探索 (BFS) による連結アイランド抽出
+  const visitedTri = new Uint8Array(triCount);
+  const islands = [];
+  const queue = new Int32Array(triCount);
+
+  for (let startTri = 0; startTri < triCount; startTri++) {
+    if (visitedTri[startTri]) continue;
+
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = startTri;
+    visitedTri[startTri] = 1;
+    const islandTris = [];
+
+    while (head < tail) {
+      const currTri = queue[head++];
+      islandTris.push(currTri);
+
+      for (let k = 0; k < 3; k++) {
+        const vIdx = triIndices[currTri * 3 + k];
+        const cVert = canonicalVert[vIdx];
+        const neighbors = vertToTris[cVert];
+        for (let n = 0; n < neighbors.length; n++) {
+          const nextTri = neighbors[n];
+          if (!visitedTri[nextTri]) {
+            visitedTri[nextTri] = 1;
+            queue[tail++] = nextTri;
+          }
+        }
+      }
+    }
+    islands.push(islandTris);
+  }
+
+  if (islands.length <= 1) {
+    selectMesh(targetMesh);
+    return 1;
+  }
+
+  // ポリゴン数が多い順（胴体などの主要パーツが先頭になるように）にソート
+  islands.sort((a, b) => b.length - a.length);
+
+  // マルチマテリアルグループ情報を三角形ごとにマッピング
+  const triMaterialIndex = new Int32Array(triCount);
+  if (geom.groups && geom.groups.length > 0) {
+    for (const g of geom.groups) {
+      const startT = Math.floor(g.start / 3);
+      const endT = Math.floor((g.start + g.count) / 3);
+      for (let t = startT; t < endT && t < triCount; t++) {
+        triMaterialIndex[t] = g.materialIndex || 0;
+      }
+    }
+  }
+
+  const parent = targetMesh.parent;
+  const baseName = targetMesh.name || 'Part';
+  const origMaterials = Array.isArray(targetMesh.material)
+    ? targetMesh.material
+    : [targetMesh.material];
+
+  const attrNames = Object.keys(geom.attributes);
+  const remap = new Int32Array(vertexCount);
+  const useColorPreview = colorPreviewCheck.checked;
+  const createdMeshes = [];
+
+  // 4. アイランドごとに新規BufferGeometryとMesh/SkinnedMeshを生成
+  islands.forEach((islandTris, islandIdx) => {
+    remap.fill(-1);
+    const usedOldVerts = [];
+
+    // マテリアルインデックス順に三角形を並べてグループを再構築
+    islandTris.sort((a, b) => triMaterialIndex[a] - triMaterialIndex[b]);
+
+    const newIndices = new Uint32Array(islandTris.length * 3);
+    for (let i = 0; i < islandTris.length; i++) {
+      const t = islandTris[i];
+      for (let k = 0; k < 3; k++) {
+        const oldV = triIndices[t * 3 + k];
+        let newV = remap[oldV];
+        if (newV === -1) {
+          newV = usedOldVerts.length;
+          remap[oldV] = newV;
+          usedOldVerts.push(oldV);
+        }
+        newIndices[i * 3 + k] = newV;
+      }
+    }
+
+    const newGeom = new THREE.BufferGeometry();
+    const newVertCount = usedOldVerts.length;
+
+    // 全頂点属性（position, normal, uv, skinIndex, skinWeight, color等）をコピー
+    for (const name of attrNames) {
+      const oldAttr = geom.attributes[name];
+      const itemSize = oldAttr.itemSize;
+      const ArrayType = oldAttr.array.constructor;
+      const newArray = new ArrayType(newVertCount * itemSize);
+
+      for (let nv = 0; nv < newVertCount; nv++) {
+        const ov = usedOldVerts[nv];
+        const srcOffset = ov * itemSize;
+        const dstOffset = nv * itemSize;
+        for (let s = 0; s < itemSize; s++) {
+          newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
+        }
+      }
+      newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
+    }
+
+    // 頂点数が65535以下ならUint16に最適化
+    if (newVertCount <= 65535) {
+      newGeom.setIndex(new THREE.BufferAttribute(new Uint16Array(newIndices), 1));
+    } else {
+      newGeom.setIndex(new THREE.BufferAttribute(newIndices, 1));
+    }
+
+    // 使用しているマテリアルのみ抽出してグループ再設定
+    const usedMatMap = new Map();
+    const partMaterials = [];
+    let groupStart = 0;
+    let currentMatIdx = triMaterialIndex[islandTris[0]];
+
+    const getLocalMatIndex = (origIdx) => {
+      if (!usedMatMap.has(origIdx)) {
+        usedMatMap.set(origIdx, partMaterials.length);
+        const srcMat = origMaterials[origIdx] || origMaterials[0];
+        const clonedMat = srcMat.clone();
+        if (useColorPreview) {
+          const hue = (islandIdx * 0.618033988749895) % 1;
+          clonedMat.color = new THREE.Color().setHSL(hue, 0.65, 0.58);
+        }
+        clonedMat.wireframe = isWireframe;
+        partMaterials.push(clonedMat);
+      }
+      return usedMatMap.get(origIdx);
+    };
+
+    for (let i = 0; i < islandTris.length; i++) {
+      const mIdx = triMaterialIndex[islandTris[i]];
+      if (mIdx !== currentMatIdx) {
+        const count = i * 3 - groupStart;
+        newGeom.addGroup(groupStart, count, getLocalMatIndex(currentMatIdx));
+        groupStart = i * 3;
+        currentMatIdx = mIdx;
+      }
+    }
+    newGeom.addGroup(groupStart, islandTris.length * 3 - groupStart, getLocalMatIndex(currentMatIdx));
+    newGeom.computeBoundingBox();
+    newGeom.computeBoundingSphere();
+
+    // SkinnedMeshか通常Meshかを維持して生成
+    const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
+    let newMesh;
+    if (targetMesh.isSkinnedMesh) {
+      newMesh = new THREE.SkinnedMesh(newGeom, finalMat);
+      newMesh.bindMode = targetMesh.bindMode;
+      newMesh.bind(targetMesh.skeleton, targetMesh.bindMatrix);
+    } else {
+      newMesh = new THREE.Mesh(newGeom, finalMat);
+    }
+
+    newMesh.name = `${baseName}_part_${String(islandIdx + 1).padStart(3, '0')}`;
+    newMesh.position.copy(targetMesh.position);
+    newMesh.quaternion.copy(targetMesh.quaternion);
+    newMesh.scale.copy(targetMesh.scale);
+    newMesh.castShadow = targetMesh.castShadow;
+    newMesh.receiveShadow = targetMesh.receiveShadow;
+
+    parent.add(newMesh);
+    createdMeshes.push(newMesh);
+  });
+
+  // 元の結合メッシュを削除
+  parent.remove(targetMesh);
+  geom.dispose();
+
+  selectedMesh = null;
+  refreshMeshList();
+  if (createdMeshes.length > 0) {
+    selectMesh(createdMeshes[0]);
+  }
+  return islands.length;
+}
+
+// --- GLB 書き出し ---
+btnExport.addEventListener('click', () => {
+  if (!loadedRoot) return;
+  setStatus('GLBファイルを生成中...');
+
+  // 書き出し前に選択ハイライトを一時解除
+  const prevSelected = selectedMesh;
+  if (prevSelected && prevSelected.userData._highlightMat) {
+    prevSelected.material = prevSelected.userData._prevMat;
+  }
+
+  const exporter = new GLTFExporter();
+  const options = {
+    binary: true,
+    animations: loadedAnimations
+  };
+
+  exporter.parse(
+    loadedRoot,
+    (glbBuffer) => {
+      // ハイライト復元
+      if (prevSelected && prevSelected.userData._highlightMat) {
+        prevSelected.material = createHighlightMaterial(prevSelected.userData._prevMat);
+      }
+
+      const blob = new Blob([glbBuffer], { type: 'model/gltf-binary' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentFileName}_separated.glb`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatus(`書き出し完了: ${currentFileName}_separated.glb`);
+    },
+    (err) => {
+      console.error(err);
+      setStatus('エラー: GLBの書き出しに失敗しました。');
+    },
+    options
+  );
+});
+
+// --- ビューポート補助ツール ---
+document.getElementById('btn-wireframe').addEventListener('click', (e) => {
+  isWireframe = !isWireframe;
+  e.target.classList.toggle('active', isWireframe);
+  meshListData.forEach((m) => {
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    mats.forEach((mat) => { mat.wireframe = isWireframe; });
+    if (m.userData._prevMat) {
+      const prevMats = Array.isArray(m.userData._prevMat) ? m.userData._prevMat : [m.userData._prevMat];
+      prevMats.forEach((mat) => { mat.wireframe = isWireframe; });
+    }
+  });
+});
+
+document.getElementById('btn-bones').addEventListener('click', (e) => {
+  showBones = !showBones;
+  e.target.classList.toggle('active', showBones);
+  if (skeletonHelper) skeletonHelper.visible = showBones;
+});
+
+document.getElementById('btn-reset-cam').addEventListener('click', () => {
+  if (loadedRoot) fitCameraToObject(loadedRoot);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = viewport.clientWidth / viewport.clientHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

@@ -51,6 +51,8 @@
     gap: 10px;
   }
   .btn {
+    display: block;
+    width: 100%;
     background: var(--accent);
     color: #fff;
     border: none;
@@ -61,6 +63,7 @@
     font-size: 13px;
     text-align: center;
     transition: background 0.15s;
+    user-select: none;
   }
   .btn:hover:not(:disabled) { background: var(--accent-hover); }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -71,6 +74,18 @@
   .btn-secondary:hover:not(:disabled) { background: #37404e; }
   .btn-success { background: var(--success); color: #06281e; }
   .btn-success:hover:not(:disabled) { background: #059669; color: #fff; }
+  /* iPad/Safariでも確実にタップでファイル選択が開くように画面外配置 */
+  .sr-only-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
   .option-row {
     display: flex;
     align-items: center;
@@ -196,8 +211,8 @@
   </div>
 
   <div class="controls">
-    <input type="file" id="file-input" accept=".glb,.gltf" hidden>
-    <button class="btn btn-secondary" id="btn-load">GLBファイルを開く (またはドロップ)</button>
+    <input type="file" id="file-input" class="sr-only-input" accept=".glb,.gltf,model/gltf-binary,model/gltf+json">
+    <label for="file-input" class="btn btn-secondary">GLBファイルを開く (またはドロップ)</label>
 
     <div class="option-row">
       <label for="weld-tol">頂点結合判定の許容誤差</label>
@@ -283,7 +298,6 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 
 const fileInput = document.getElementById('file-input');
-const btnLoad = document.getElementById('btn-load');
 const btnSeparate = document.getElementById('btn-separate');
 const btnExport = document.getElementById('btn-export');
 const meshListEl = document.getElementById('mesh-list');
@@ -296,9 +310,11 @@ function setStatus(msg) {
   statusBar.textContent = msg;
 }
 
-btnLoad.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', (e) => {
-  if (e.target.files[0]) loadGLBFile(e.target.files[0]);
+  if (e.target.files && e.target.files[0]) {
+    loadGLBFile(e.target.files[0]);
+    e.target.value = '';
+  }
 });
 
 window.addEventListener('dragover', (e) => {
@@ -313,7 +329,9 @@ window.addEventListener('dragleave', (e) => {
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   document.getElementById('drop-overlay').style.display = 'none';
-  if (e.dataTransfer.files[0]) loadGLBFile(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+    loadGLBFile(e.dataTransfer.files[0]);
+  }
 });
 
 function loadGLBFile(file) {
@@ -334,6 +352,7 @@ function loadGLBFile(file) {
     loadedAnimations = gltf.animations || [];
     originalMaterialsMap = new WeakMap();
     scene.add(loadedRoot);
+    loadedRoot.updateMatrixWorld(true);
 
     skeletonHelper = new THREE.SkeletonHelper(loadedRoot);
     skeletonHelper.visible = showBones;
@@ -496,8 +515,14 @@ function separateLooseParts(targetMesh) {
 
   if (triCount === 0) return 0;
 
-  const tolerance = parseFloat(weldTolSelect.value);
+  // モデルのバウンディングボックスサイズに応じて相対許容誤差を計算（スケール差による破綻防止）
+  geom.computeBoundingBox();
+  const bboxSize = new THREE.Vector3();
+  geom.boundingBox.getSize(bboxSize);
+  const maxExtent = Math.max(bboxSize.x, bboxSize.y, bboxSize.z, 1.0);
+  const tolerance = parseFloat(weldTolSelect.value) * maxExtent;
   const invTol = 1.0 / tolerance;
+
   const spatialMap = new Map();
   const canonicalVert = new Int32Array(vertexCount);
   let nextCanonicalId = 0;
@@ -594,192 +619,4 @@ function separateLooseParts(targetMesh) {
   const createdMeshes = [];
 
   islands.forEach((islandTris, islandIdx) => {
-    remap.fill(-1);
-    const usedOldVerts = [];
-
-    islandTris.sort((a, b) => triMaterialIndex[a] - triMaterialIndex[b]);
-
-    const newIndices = new Uint32Array(islandTris.length * 3);
-    for (let i = 0; i < islandTris.length; i++) {
-      const t = islandTris[i];
-      for (let k = 0; k < 3; k++) {
-        const oldV = triIndices[t * 3 + k];
-        let newV = remap[oldV];
-        if (newV === -1) {
-          newV = usedOldVerts.length;
-          remap[oldV] = newV;
-          usedOldVerts.push(oldV);
-        }
-        newIndices[i * 3 + k] = newV;
-      }
-    }
-
-    const newGeom = new THREE.BufferGeometry();
-    const newVertCount = usedOldVerts.length;
-
-    for (const name of attrNames) {
-      const oldAttr = geom.attributes[name];
-      const itemSize = oldAttr.itemSize;
-      const ArrayType = oldAttr.array.constructor;
-      const newArray = new ArrayType(newVertCount * itemSize);
-
-      for (let nv = 0; nv < newVertCount; nv++) {
-        const ov = usedOldVerts[nv];
-        const srcOffset = ov * itemSize;
-        const dstOffset = nv * itemSize;
-        for (let s = 0; s < itemSize; s++) {
-          newArray[dstOffset + s] = oldAttr.array[srcOffset + s];
-        }
-      }
-      newGeom.setAttribute(name, new THREE.BufferAttribute(newArray, itemSize, oldAttr.normalized));
-    }
-
-    if (newVertCount <= 65535) {
-      newGeom.setIndex(new THREE.BufferAttribute(new Uint16Array(newIndices), 1));
-    } else {
-      newGeom.setIndex(new THREE.BufferAttribute(newIndices, 1));
-    }
-
-    const usedMatMap = new Map();
-    const partMaterials = [];
-    let groupStart = 0;
-    let currentMatIdx = triMaterialIndex[islandTris[0]];
-
-    const getLocalMatIndex = (origIdx) => {
-      if (!usedMatMap.has(origIdx)) {
-        usedMatMap.set(origIdx, partMaterials.length);
-        const srcMat = origMaterials[origIdx] || origMaterials[0];
-        const clonedMat = srcMat.clone();
-        if (useColorPreview) {
-          const hue = (islandIdx * 0.618033988749895) % 1;
-          clonedMat.color = new THREE.Color().setHSL(hue, 0.65, 0.58);
-        }
-        clonedMat.wireframe = isWireframe;
-        partMaterials.push(clonedMat);
-      }
-      return usedMatMap.get(origIdx);
-    };
-
-    for (let i = 0; i < islandTris.length; i++) {
-      const mIdx = triMaterialIndex[islandTris[i]];
-      if (mIdx !== currentMatIdx) {
-        const count = i * 3 - groupStart;
-        newGeom.addGroup(groupStart, count, getLocalMatIndex(currentMatIdx));
-        groupStart = i * 3;
-        currentMatIdx = mIdx;
-      }
-    }
-    newGeom.addGroup(groupStart, islandTris.length * 3 - groupStart, getLocalMatIndex(currentMatIdx));
-    newGeom.computeBoundingBox();
-    newGeom.computeBoundingSphere();
-
-    let newMesh;
-    if (targetMesh.isSkinnedMesh) {
-      newMesh = new THREE.SkinnedMesh(newGeom, finalMat);
-      newMesh.bindMode = targetMesh.bindMode;
-      if (targetMesh.skeleton) {
-        newMesh.bind(targetMesh.skeleton, targetMesh.bindMatrix);
-      }
-    } else {
-      newMesh = new THREE.Mesh(newGeom, finalMat);
-    }
-
-    newMesh.name = `${baseName}_part_${String(islandIdx + 1).padStart(3, '0')}`;
-    newMesh.position.copy(targetMesh.position);
-    newMesh.quaternion.copy(targetMesh.quaternion);
-    newMesh.scale.copy(targetMesh.scale);
-    newMesh.castShadow = targetMesh.castShadow;
-    newMesh.receiveShadow = targetMesh.receiveShadow;
-
-    parent.add(newMesh);
-    createdMeshes.push(newMesh);
-  });
-
-  parent.remove(targetMesh);
-  geom.dispose();
-
-  selectedMesh = null;
-  refreshMeshList();
-  if (createdMeshes.length > 0) {
-    selectMesh(createdMeshes[0]);
-  }
-  return islands.length;
-});
-
-btnExport.addEventListener('click', () => {
-  if (!loadedRoot) return;
-  setStatus('GLBファイルを生成中...');
-
-  const prevSelected = selectedMesh;
-  if (prevSelected && prevSelected.userData._highlightMat) {
-    prevSelected.material = prevSelected.userData._prevMat;
-  }
-
-  const exporter = new GLTFExporter();
-  const options = {
-    binary: true,
-    animations: loadedAnimations
-  };
-
-  exporter.parse(
-    loadedRoot,
-    (glbBuffer) => {
-      if (prevSelected && prevSelected.userData._highlightMat) {
-        prevSelected.material = createHighlightMaterial(prevSelected.userData._prevMat);
-      }
-
-      const blob = new Blob([glbBuffer], { type: 'model/gltf-binary' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${currentFileName}_separated.glb`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setStatus(`書き出し完了: ${currentFileName}_separated.glb`);
-    },
-    (err) => {
-      console.log(err);
-      setStatus('エラー: GLBの書き出しに失敗しました。');
-    },
-    options
-  );
-});
-
-document.getElementById('btn-wireframe').addEventListener('click', (e) => {
-  isWireframe = !isWireframe;
-  e.target.classList.toggle('active', isWireframe);
-  meshListData.forEach((m) => {
-    const mats = Array.isArray(m.material) ? m.material : [m.material];
-    mats.forEach((mat) => { mat.wireframe = isWireframe; });
-    if (m.userData._prevMat) {
-      const prevMats = Array.isArray(m.userData._prevMat) ? m.userData._prevMat : [m.userData._prevMat];
-      prevMats.forEach((mat) => { mat.wireframe = isWireframe; });
-    }
-  });
-});
-
-document.getElementById('btn-bones').addEventListener('click', (e) => {
-  showBones = !showBones;
-  e.target.classList.toggle('active', showBones);
-  if (skeletonHelper) skeletonHelper.visible = showBones;
-});
-
-document.getElementById('btn-reset-cam').addEventListener('click', () => {
-  if (loadedRoot) fitCameraToObject(loadedRoot);
-});
-
-window.addEventListener('resize', () => {
-  camera.aspect = viewport.clientWidth / viewport.clientHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(viewport.clientWidth, viewport.clientHeight);
-});
-
-function animate() {
-  requestAnimationFrame(animate);
-  controls.update();
-  renderer.render(scene, camera);
-}
-animate();
-</script>
-</body>
-</html>
+    remap

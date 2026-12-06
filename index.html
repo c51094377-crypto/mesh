@@ -223,11 +223,6 @@
       </select>
     </div>
 
-    <div class="option-row">
-      <label for="color-preview">分離後にパーツを色分けプレビュー</label>
-      <input type="checkbox" id="color-preview" checked>
-    </div>
-
     <button class="btn" id="btn-separate" disabled>選択メッシュを連結パーツごとに分割 (ボーン除去)</button>
     <button class="btn btn-success" id="btn-export" disabled>GLBとして書き出し</button>
   </div>
@@ -302,7 +297,6 @@ const meshListEl = document.getElementById('mesh-list');
 const meshCountEl = document.getElementById('mesh-count');
 const statusBar = document.getElementById('status-bar');
 const weldTolSelect = document.getElementById('weld-tol');
-const colorPreviewCheck = document.getElementById('color-preview');
 
 function setStatus(msg) {
   statusBar.textContent = msg;
@@ -518,7 +512,6 @@ function separateLooseParts(targetMesh) {
   targetMesh.updateMatrixWorld(true);
   const geom = targetMesh.geometry.clone();
 
-  // スキニングメッシュ（ボーン付き）の場合、現在の変形後の正しいワールド/ローカル位置に頂点を完全にベイクして通常のMeshへ変換
   if (targetMesh.isSkinnedMesh && targetMesh.skeleton) {
     const posAttr = geom.attributes.position;
     const v = new THREE.Vector3();
@@ -561,11 +554,8 @@ function separateLooseParts(targetMesh) {
     }
   }
 
-  // ボーン関連の属性を完全に削除（純粋な静的メッシュにする）
   geom.deleteAttribute('skinIndex');
   geom.deleteAttribute('skinWeight');
-
-  // ワールド行列をジオメトリに適用して、モデルの親階層やトランスフォームに依存しない正確な絶対座標にする
   geom.applyMatrix4(targetMesh.matrixWorld);
 
   const posAttr = geom.attributes.position;
@@ -674,7 +664,6 @@ function separateLooseParts(targetMesh) {
 
   const attrNames = Object.keys(geom.attributes);
   const remap = new Int32Array(vertexCount);
-  const useColorPreview = colorPreviewCheck.checked;
   const createdMeshes = [];
 
   islands.forEach((islandTris, islandIdx) => {
@@ -734,10 +723,6 @@ function separateLooseParts(targetMesh) {
         usedMatMap.set(origIdx, partMaterials.length);
         const srcMat = origMaterials[origIdx] || origMaterials[0];
         const clonedMat = srcMat.clone();
-        if (useColorPreview) {
-          const hue = (islandIdx * 0.618033988749895) % 1;
-          clonedMat.color = new THREE.Color().setHSL(hue, 0.65, 0.58);
-        }
         clonedMat.wireframe = isWireframe;
         partMaterials.push(clonedMat);
       }
@@ -760,12 +745,11 @@ function separateLooseParts(targetMesh) {
     const finalMat = partMaterials.length === 1 ? partMaterials[0] : partMaterials;
     const newMesh = new THREE.Mesh(newGeom, finalMat);
     newMesh.name = baseName + '_part_' + String(islandIdx + 1).padStart(3, '0');
-    
-    // 既にワールド座標が適用済みのため、トランスフォームは単位行列にリセット
+
     newMesh.position.set(0, 0, 0);
     newMesh.quaternion.identity();
     newMesh.scale.set(1, 1, 1);
-    
+
     newMesh.castShadow = targetMesh.castShadow;
     newMesh.receiveShadow = targetMesh.receiveShadow;
     newMesh.frustumCulled = false;
